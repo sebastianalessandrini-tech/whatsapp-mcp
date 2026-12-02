@@ -158,7 +158,7 @@ A service for strangers needs limits, so there are three, all optional variables
 - `MAX_MESSAGES` and `MAX_DB_MB`: the most one account can hold. They default to 250,000 messages and 300 MB in many-user mode, and `0` turns one off. A history that's too big when first linked is turned away: the phone is unlinked, everything received is deleted, and the person is told why and where to reach you. An account that grows past the cap later keeps what it has and stops adding new messages.
 - `CONTACT_X`: your X handle, shown on those pages, in the terms and privacy policy, and in what an agent says when an account is full or turned away.
 
-To hear when seats run out, turn on [Email Routing](https://developers.cloudflare.com/email-routing/) for your domain, verify your address there, and add a `send_email` binding named `ALERT_EMAIL` with that address as `destination_address`, plus the vars `ALERT_TO` (the same address) and `ALERT_FROM` (any address on your domain). You get an email at 80 percent of `SIGNUP_LIMIT` and another when it's full. Messages contain counts and nothing about anyone.
+To hear when seats run out, turn on [Email Routing](https://developers.cloudflare.com/email-routing/) for your domain, verify your address there, and add a `send_email` binding named `ALERT_EMAIL` with that address as `destination_address`, plus the vars `ALERT_TO` (the same address) and `ALERT_FROM` (any address on your domain). You get an email at every hundredth signup, at 80 percent of `SIGNUP_LIMIT`, and when it's full. Messages contain counts and nothing about anyone.
 
 When every seat is taken, the front page says so and offers a waitlist instead of a signup. The list is at `/debug?u=waitlist` (needs the PIN); `POST /debug?u=waitlist&remove=<email>` takes someone off it. With a daily cron trigger, the seat and waitlist counts are written to the log once a day.
 
@@ -254,6 +254,8 @@ Don't log a key, put one in a URL, or store one anywhere that outlives a session
 | `src/mcp.ts` | The MCP tools, and the hint that points agents at the naming tools. |
 | `src/pages.ts`, `src/landing.ts`, `src/privacy.ts`, `src/tos.ts`, `src/ui.ts` | All HTML. `ui.ts` has the shared design tokens. |
 | `src/ws-shim.ts`, `src/lru-shim.ts`, `src/polyfills.ts` | Make Baileys run on workerd. See below. |
+| `src/wa-version.ts`, `src/pull-outcome.ts` | Which WhatsApp Web version to announce, and whether a session counts as a pull. |
+| `src/canary.ts` | The hourly check that WhatsApp still lets the server in. Needs the `17 * * * *` cron. |
 | `scripts/vendor-bridge.mjs` | Extracts the wasm from Baileys' Rust bridge. Runs on `npm install`. |
 | `scripts/pull-config.mjs` | Rebuilds `wrangler.local.jsonc` from the live Worker. |
 | `Dockerfile`, `compose.yml`, `docker/entrypoint.sh` | Running it under `wrangler dev` on your own machine. |
@@ -325,7 +327,7 @@ These all cost real time to find. Read them before touching the Baileys parts.
 3. **QR pairing never sets `creds.registered`.** That flag belongs to the mobile registration flow. "Is this linked" is `creds.me?.id`.
 4. **History comes once per link.** If a first import fails halfway, that history is gone until you relink. Don't ship a change to ingest code without testing it against a real first link.
 5. **Group senders arrive in two places.** Live messages have `key.participant`. History messages put it on `msg.participant`. Read both.
-6. **Pin Baileys exactly.** It's a prerelease and its API moves between release candidates.
+6. **Pin Baileys exactly, and keep it current.** Each release announces a fixed WhatsApp Web version, and WhatsApp stops accepting old ones without notice: every connection closes with 405. `wa-version.ts` then switches to the version web.whatsapp.com is serving. The hourly check in `canary.ts` emails the operator when that starts happening.
 7. **Deploys don't evict a busy Durable Object.** An object with an active session keeps running old code until the session ends. Renaming the class with a migration didn't evict it either. If you've shipped a fix and the object still misbehaves, stop sending it requests and wait three to five minutes. Every probe, including `/debug`, resets its idle timer, so polling a stale object keeps it stale. Baileys also leaks interval timers when a socket closes; `finish()` in `whatsapp-do.ts` clears them so the object can go idle at all.
 8. **Logging out takes two steps.** `logout()` first connects and calls Baileys' `logout()`, so the device disappears from the phone's list, then clears local credentials. If the first step fails it says so in the debug events, and the user has to remove the device by hand.
 9. **WhatsApp stores a placeholder where a name should be.** Chats it has no contact for are named after the number, sometimes masked (`+972∙∙∙∙∙∙∙20`), in the chat name and the contact name. `numberLike` in `store.ts` treats those as no name, and ingest refuses to store them. Before that fix a placeholder outranked a real saved name.
@@ -340,12 +342,12 @@ These all cost real time to find. Read them before touching the Baileys parts.
 | `LOGIN_URL` | var, optional | The login service. Defaults to `https://login.finereli.com`. |
 | `SIGNUP_LIMIT` | var, optional | Most accounts in many-user mode. Unset or `0`: no cap. |
 | `MAX_MESSAGES`, `MAX_DB_MB` | var, optional | Most messages and storage in one account. Defaults in many-user mode: 250000 and 300. `0` means no cap. |
-| `ALERT_EMAIL`, `ALERT_TO`, `ALERT_FROM` | send_email binding and vars, optional | Where to email the operator when seats run low and run out. |
+| `ALERT_EMAIL`, `ALERT_TO`, `ALERT_FROM` | send_email binding and vars, optional | Where to email the operator at every hundredth signup and when seats run low and run out. |
 | `CONTACT_X` | var, optional | Your X handle, shown where people are told to get in touch. |
 | `OPERATOR_NAME` | var, optional | Shown on the privacy page and terms as who runs this server. |
 | `TIMEZONE` | var, optional | IANA zone for timestamps in single-user mode. Otherwise each account uses the zone of the browser it signed up from. |
 | `DEFAULT_COUNTRY_CODE` | var, optional | Country code (digits, no plus), used when your agent saves a number written without one, e.g. `972`. |
-| `PIN` | secret, optional | 32+ random characters. Enables the `/debug` routes via an `x-pin` header. Leave it unset to leave them off. |
+| `PIN` | secret, optional | 32+ random characters. Enables the `/debug` routes via an `x-pin` header (or `x-debug-token`, for a proxy that injects credentials). Leave it unset to leave them off. |
 | `OAUTH_KV` | binding | Token store for the OAuth provider and pending sign-ins. |
 | `WA` | binding | The per-person Durable Object. |
 | `REGISTRY` | binding | One Durable Object that counts accounts, so `SIGNUP_LIMIT` is a real cap. |
@@ -365,7 +367,7 @@ Lost that file, or deploying from a new machine? `CLOUDFLARE_API_TOKEN=... node 
 
 ## Debugging
 
-With `PIN` set, `/debug` returns JSON and needs the header `x-pin: <PIN>`. Add `?u=<user id>` for a many-user deployment (the id is the hash the object is named by; single-user mode needs nothing). It shows session phase, whether a phone is linked, whether the object currently has a key, the message count, and the last events from the session (connection changes, history chunk sizes, errors). It shows no message content, because the operator has no key, and that is on purpose. There are no routes to read chats, run SQL or pull: they would need a key.
+With `PIN` set, `/debug` returns JSON and needs the header `x-pin: <PIN>`. Add `?u=<user id>` for a many-user deployment (the id is the hash the object is named by; single-user mode needs nothing). It shows session phase, whether a phone is linked, whether the object currently has a key, the message count, and the last events from the session (connection changes, history chunk sizes, errors). It shows no message content, because the operator has no key, and that is on purpose. There are no routes to read chats, run SQL or pull: they would need a key. `POST /debug?u=canary` runs the hourly check right away, and `&email=1` sends a test alert too.
 
 Local development: `npm run dev` with a `.dev.vars` containing `OWNER_PASSWORD=...` (12+ characters). It runs a local Durable Object with its own empty storage, so you can exercise the sign-in flow and see a real QR code, but linking a phone from local dev makes a second linked device.
 

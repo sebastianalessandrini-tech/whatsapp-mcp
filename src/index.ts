@@ -14,6 +14,7 @@ import { handleMcp } from './mcp.js';
 import { consentPage, fullPage, loginPage, messagePage, pairPage, waitlistDonePage, waitlistErrorPage } from './pages.js';
 import { limitsOf } from './limits.js';
 import { notify } from './notify.js';
+import { CANARY_CRON, check, runCanary } from './canary.js';
 import { xHandle } from './ui.js';
 import { APPLE_TOUCH_ICON, FAVICON_32, FAVICON_SVG, SOCIAL_CARD } from './brand.js';
 import { llmsTxt } from './landing.js';
@@ -71,7 +72,8 @@ async function seatsFull(env: Env, limit: number): Promise<boolean> {
 const noteSeats = (taken: number) => { seatCache = { at: Date.now(), taken }; };
 
 function pinOk(request: Request, env: Env) {
-  const sent = request.headers.get('x-pin');
+  // x-debug-token is the same PIN under a name a credential proxy can inject (a cloud agent's environment)
+  const sent = request.headers.get('x-pin') ?? request.headers.get('x-debug-token');
   if (!sent || !env.PIN || env.PIN.length < 32 || sent.length !== env.PIN.length) return false;
   let diff = 0;
   for (let i = 0; i < sent.length; i++) diff |= sent.charCodeAt(i) ^ env.PIN.charCodeAt(i);
@@ -103,8 +105,9 @@ async function proceed(env: Env, pendingId: string, who: Identity): Promise<Resp
   return remember(html(pairPage(pageToken, pending.oauth ? b64(pending.oauth) : null)));
 }
 
-/** Tell the operator when signups get close to the cap, and when they hit it. */
-async function milestone(env: Env, taken: number, limit: number) {
+/** Tell the operator about every hundredth signup, when signups get close to the cap, and when they hit it. */
+async function milestone(env: Env, taken: number, limit: number, signups: number) {
+  if (signups > 0 && signups % 100 === 0) await notify(env, `whatsapp-mcp: ${signups} signups`, `${signups} accounts have been made so far, ${taken} of them still here${limit ? `, out of ${limit} seats` : ''}.`);
   if (!limit) return;
   if (taken === limit) await notify(env, 'whatsapp-mcp is full', `All ${limit} seats are taken. New people now see the waitlist instead of a signup, until someone leaves or you raise SIGNUP_LIMIT.`);
   else if (limit >= 5 && taken === Math.ceil(limit * 0.8)) await notify(env, 'whatsapp-mcp is filling up', `${taken} of ${limit} seats are taken.`);
@@ -178,7 +181,12 @@ const ownerHandler = {
         noteSeats(signupLimit);
         return html(fullPage(signupLimit, contact, person.email), 503);
       }
-      if (r.seats) { noteSeats(r.seats.taken); await milestone(env, r.seats.taken, r.seats.limit); }
+      if (r.seats) {
+        noteSeats(r.seats.taken);
+        await milestone(env, r.seats.taken, r.seats.limit, r.seats.signups);
+        // someone who waited for a seat has one now; their email has done its job
+        if (person.email) await seatRegistry(env).unlist(person.email.trim().toLowerCase());
+      }
       return proceed(env, p, r.who);
     }
 
@@ -235,12 +243,19 @@ const ownerHandler = {
     if (path === '/debug') {
       if (!pinOk(request, env)) return new Response('unauthorized', { status: 401 });
       const registry = seatRegistry(env);
-      if (url.searchParams.get('u') === 'seats') return json({ taken: await registry.count(), limit: signupLimit, waiting: await registry.waiting() });
+      if (url.searchParams.get('u') === 'seats') return json({ taken: await registry.count(), limit: signupLimit, waiting: await registry.waiting(), signups: await registry.signups() });
       if (url.searchParams.get('u') === 'signups') return json(await registry.days());
       if (url.searchParams.get('u') === 'waitlist') {
         const email = url.searchParams.get('remove');
         if (email && request.method === 'POST') return json({ removed: await registry.unlist(email.toLowerCase()) });
         return json(await registry.waitlist());
+      }
+      // run the hourly check now; &email=1 sends a test email as well, to see that alerts arrive
+      if (url.searchParams.get('u') === 'canary' && request.method === 'POST') {
+        const email = url.searchParams.get('email') === '1'
+          ? await notify(env, 'whatsapp-mcp: test alert', 'You asked for a test. Nothing is wrong.')
+          : null;
+        return json({ ...(await check()), email });
       }
       return json(await accountStub(env, url.searchParams.get('u') ?? 'owner').debug());
     }
@@ -261,16 +276,27 @@ const oauth = new OAuthProvider({
 });
 
 export default {
-  fetch: (request: Request, env: Env, ctx: ExecutionContext) => oauth.fetch(request, env, ctx),
+  fetch: (request: Request, env: Env, ctx: ExecutionContext) => {
+    // Sign-in cookies are Secure, so a browser drops them over plain http and signing in loops. Send http to https,
+    // except on a local dev server.
+    const url = new URL(request.url);
+    if (url.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
+      url.protocol = 'https:';
+      return Response.redirect(url.toString(), 301);
+    }
+    return oauth.fetch(request, env, ctx);
+  },
   /**
+   * On CANARY_CRON, check that WhatsApp still lets this server in (see canary.ts).
    * Once a day, write the seat and waitlist counts, and yesterday's signups and deletions, to the log, where the operator (or their agent, through
    * Cloudflare's API) can read them without the PIN. Counts only.
    */
-  async scheduled(_event: ScheduledController, env: Env) {
+  async scheduled(event: ScheduledController, env: Env) {
+    if (event.cron === CANARY_CRON) return runCanary(env);
     if (serverMode(env) !== 'multi') return;
     const registry = seatRegistry(env);
     const day = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
     const yesterday = (await registry.days(3)).find((d) => d.day === day) ?? { day, joined: 0, left: 0 };
-    console.log(JSON.stringify({ stats: { taken: await registry.count(), limit: signupLimitOf(env), waiting: await registry.waiting(), yesterday } }));
+    console.log(JSON.stringify({ stats: { taken: await registry.count(), limit: signupLimitOf(env), waiting: await registry.waiting(), signups: await registry.signups(), yesterday } }));
   },
 };
