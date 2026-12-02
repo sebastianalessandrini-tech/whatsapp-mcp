@@ -3,7 +3,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { initSchema, isLegacy, matches, migrateLegacy, parseQuery, Store } from '../src/store.ts';
 import { sqliteAuthState } from '../src/auth-state.ts';
 import { decryptMedia } from '../src/media.ts';
+import { WriteTally, countingSql, keyType } from '../src/write-tally.ts';
 import { limitsOf, verdict } from '../src/limits.ts';
+import { pullFailed } from '../src/pull-outcome.ts';
+import { decide } from '../src/canary-state.ts';
 import { createAccount, KDF_ITERATIONS, KEY_STRETCH, newToken, PBKDF2_PASS, openAccount, rewrap, tokenId, unwrapForToken, Vault, wrapForToken } from '../src/vault.ts';
 
 // ---------- a SqlStorage lookalike ----------
@@ -27,6 +30,20 @@ function makeSql() {
 let failed = 0;
 const check = (name: string, ok: boolean, detail?: unknown) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : ' -> ' + JSON.stringify(detail)}`); if (!ok) failed++; };
 const throws = (f: () => unknown) => { try { f(); return false; } catch { return true; } };
+
+// ---------- pull outcome and the hourly check ----------
+
+check('a refused connection is a failed pull', pullFailed('closed_405', false) && pullFailed('error', false));
+check('never connecting is a failed pull', pullFailed('max_time', false));
+check('a long pull that did connect is not', !pullFailed('max_time', true) && !pullFailed('idle', true));
+const H = 3_600_000;
+check('first run, healthy: no email', decide(null, 'ok', H).alert === null);
+const down = decide(null, 'down', H);
+check('going down: email', down.alert === 'changed');
+check('still down an hour later: no email', decide(down.state, 'down', 2 * H).alert === null);
+check('still down a day later: reminder', decide(down.state, 'down', 25 * H).alert === 'reminder');
+check('degraded to down: email', decide(decide(null, 'degraded', H).state, 'down', 2 * H).alert === 'changed');
+check('recovered: email', decide(down.state, 'ok', 2 * H).alert === 'changed');
 
 // ---------- the vault ----------
 
@@ -502,6 +519,63 @@ for (const [i, cc, want] of cases) check(`toJid(${JSON.stringify(i)}, ${cc})`, t
   check('the wrong media type does not', (await decryptMedia(file, mediaKey, 'image')) === null);
   const bad = Buffer.from(file); bad[5] ^= 1;
   check('a tampered file is refused', (await decryptMedia(bad, mediaKey, 'audio')) === null);
+}
+
+// ---------- counting writes ----------
+{
+  const { sql: raw } = makeSql();
+  initSchema(raw);
+  const tally = new WriteTally();
+  const sql = countingSql(raw, tally);
+  const v = new Vault(Buffer.from(crypto.getRandomValues(new Uint8Array(32))));
+  const st = new Store(sql, (fn) => fn(), v, tally);
+  st.upsertChatNames([{ id: '123@g.us', subject: 'Hikers' }]);
+  const first = tally.take();
+  st.upsertChatNames([{ id: '123@g.us', subject: 'Hikers' }]);
+  const second = tally.take();
+  check('writes are tallied by table', first.chats > 0 && first['new:chats'] === 1, first);
+  check('an unchanged group name is not written again', second['same:chats'] === 1 && !second.chats, second);
+  st.upsertChatNames([{ id: '123@g.us', subject: 'Hikers 2026' }]);
+  check('a renamed group is written', tally.take().chats > 0, null);
+  st.upsertContacts([{ id: '972500000001@s.whatsapp.net', notify: 'Dana' }]);
+  tally.take();
+  st.upsertContacts([{ id: '972500000001@s.whatsapp.net', notify: 'Dana' }]);
+  const c2 = tally.take();
+  check('an unchanged contact is not written again', c2['same:contacts'] === 1 && !c2.contacts, c2);
+  st.addAlias('111@lid', '972500000001@s.whatsapp.net');
+  tally.take();
+  st.addAlias('111@lid', '972500000001@s.whatsapp.net');
+  const a2 = tally.take();
+  check('a known alias is not written again', a2['same:alias'] === 1 && !a2.alias, a2);
+  const auth = sqliteAuthState(sql, v, () => {}, tally);
+  tally.take();
+  await auth.state.keys.set({ session: { '972500000000.0': Buffer.from('abc') } } as any);
+  await auth.state.keys.set({ session: { '972500000000.0': Buffer.from('abc') } } as any);
+  const keys = tally.take();
+  check('key writes are tallied by type, with unchanged ones', keys['key:session'] >= 2 && keys['new:session'] === 1 && keys['same:session'] === 1, keys);
+  check('key types', keyType('app-state-sync-version-regular') === 'app-state-sync-version' && keyType('sender-key-memory-1@g.us') === 'sender-key-memory' && keyType('creds') === 'creds', null);
+}
+
+// ---------- trimming writes on an existing store ----------
+{
+  const { db, sql } = makeSql();
+  db.exec(`CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT); CREATE TABLE account (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+    CREATE TABLE messages (id TEXT NOT NULL, chat TEXT NOT NULL, ts INTEGER NOT NULL, from_me INTEGER NOT NULL, sender TEXT, type TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY (chat, id));
+    CREATE INDEX messages_chat_ts ON messages (chat, ts); CREATE INDEX messages_ts ON messages (ts);
+    CREATE TABLE auth (k TEXT PRIMARY KEY, data BLOB NOT NULL);`);
+  const v = new Vault(Buffer.from(crypto.getRandomValues(new Uint8Array(32))));
+  const before = sqliteAuthState(sql, v);
+  await before.state.keys.set({ session: { '972500000002.0': Buffer.from('kept') } } as any);
+  await before.saveCreds();
+  initSchema(sql);
+  const master = (name: string) => (db.prepare(`SELECT sql FROM sqlite_master WHERE name = ?`).get(name) as any)?.sql ?? null;
+  check('an existing store loses the unused ts index', master('messages_ts') === null && master('messages_chat_ts') !== null, null);
+  check('and its keys table becomes WITHOUT ROWID', /WITHOUT ROWID/i.test(master('auth')), master('auth'));
+  const after = sqliteAuthState(sql, v);
+  const got = await after.state.keys.get('session', ['972500000002.0']);
+  check('with every key still there', Buffer.from((got as any)['972500000002.0']).toString() === 'kept' && Boolean(after.state.creds.noiseKey), got);
+  initSchema(sql);
+  check('and doing it again changes nothing', /WITHOUT ROWID/i.test(master('auth')), null);
 }
 
 console.log(failed ? `\n${failed} FAILED` : '\nall passed');
