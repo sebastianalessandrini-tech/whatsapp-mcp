@@ -35,7 +35,8 @@ const throws = (f: () => unknown) => { try { f(); return false; } catch { return
 
 check('a refused connection is a failed pull', pullFailed('closed_405', false) && pullFailed('error', false));
 check('never connecting is a failed pull', pullFailed('max_time', false));
-check('a long pull that did connect is not', !pullFailed('max_time', true) && !pullFailed('idle', true));
+check('a timed out pull is a failed pull', pullFailed('max_time', true));
+check('a completed pull is successful', !pullFailed('idle', true));
 const H = 3_600_000;
 check('first run, healthy: no email', decide(null, 'ok', H).alert === null);
 const down = decide(null, 'down', H);
