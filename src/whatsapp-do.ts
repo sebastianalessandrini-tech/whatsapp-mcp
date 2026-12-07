@@ -328,7 +328,7 @@ export class WhatsAppStore extends DurableObject<Env> {
     const f = this.lastFailure();
     if (f && !this.session && Date.now() - f.at < RETRY_MS) throw new Error(`${f.reason}. ${FAILURE_HINT}`);
     const r = await this.pull();
-    if (r.failed) throw new Error(`${r.reason}. ${FAILURE_HINT}`);
+    if (r.failed) throw new Error(`${r.reason}. ${r.added} new messages saved during this attempt. ${FAILURE_HINT}`);
     return r;
   }
 
@@ -511,7 +511,7 @@ export class WhatsAppStore extends DurableObject<Env> {
           }
         }
         this.note(`session end: ${reason}, +${this.sessionAdded} messages`);
-        console.log(JSON.stringify({ pull: { reason, pairing: opts.pairing, ms: Date.now() - started, added: this.sessionAdded, writes: this.writes.take() } }));
+        console.log(JSON.stringify({ pull: { reason, pairing: opts.pairing, opened, backlogDelivered, historyProgress: this.historyProgress, restarts, quietMs: Date.now() - lastActivity, ms: Date.now() - started, added: this.sessionAdded, writes: this.writes.take() } }));
         resolve({ reason, added: this.sessionAdded, ms: Date.now() - started, failed });
       };
 
