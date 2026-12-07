@@ -353,7 +353,7 @@ function buildServer(wa: DurableObjectStub<WhatsAppStore>, env: Env, origin: str
       if (!(await wa.isPaired())) return text(`WhatsApp is not linked yet. Open ${origin}/setup to scan the QR code.`);
       const r = await wa.pull();
       const c = await wa.counts();
-      if (r.failed) return { ...text(`Sync failed (${r.reason}). ${FAILURE_HINT} Store holds ${c.messages} messages across ${c.chats} chats.`), isError: true };
+      if (r.failed) return { ...text(`Sync incomplete (${r.reason}). ${r.added} new messages saved during this attempt. ${FAILURE_HINT} Store holds ${c.messages} messages across ${c.chats} chats.`), isError: true };
       return text(`Pulled ${r.added} new messages in ${(r.ms / 1000).toFixed(1)}s (${r.reason}). Store now holds ${c.messages} messages across ${c.chats} chats.`);
     },
   );
