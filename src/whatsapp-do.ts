@@ -25,7 +25,7 @@ import { MAX_AUDIO_BYTES, transcribe } from './transcribe.js';
 import { Vault } from './vault.js';
 import { limitsOf, verdict } from './limits.js';
 import { VERSION_REFUSED, useLiveVersion, waVersion } from './wa-version.js';
-import { FAILURE_HINT, RETRY_MS, pullFailed, type PullFailure } from './pull-outcome.js';
+import { FAILURE_HINT, RETRY_MS, pullDeadline, pullFailed, type PullFailure } from './pull-outcome.js';
 import { contactText, xHandle } from './ui.js';
 import type { AccountRecord } from './vault.js';
 import type { Env } from './index.js';
@@ -471,6 +471,7 @@ export class WhatsAppStore extends DurableObject<Env> {
     return new Promise<SessionResult>((resolve) => {
       let done = false;
       let lastActivity = Date.now();
+      let lastProgress = started;
       let backlogDelivered = false;
       let restarts = 0;
       let opened = false;
@@ -574,6 +575,7 @@ export class WhatsAppStore extends DurableObject<Env> {
               }
             }
 
+            const previousAdded = this.sessionAdded;
             if (ev['messaging-history.set']) {
               const h = ev['messaging-history.set'];
               for (const m of h.lidPnMappings ?? []) this.store.addAlias(m.lid, m.pn);
@@ -584,6 +586,7 @@ export class WhatsAppStore extends DurableObject<Env> {
               this.note(`history chunk: ${h.messages?.length ?? 0} msgs, progress ${h.progress ?? '-'}`);
             }
             if (ev['messages.upsert']) this.sessionAdded += this.store.ingestMessages(ev['messages.upsert'].messages);
+            if (this.sessionAdded > previousAdded) lastProgress = Date.now();
             if (ev['messaging-history.set'] || ev['messages.upsert']) await guard();
             if (ev['lid-mapping.update']) this.store.addAlias(ev['lid-mapping.update'].lid, ev['lid-mapping.update'].pn);
             if (ev['contacts.upsert']) this.store.upsertContacts(ev['contacts.upsert']);
@@ -600,7 +603,8 @@ export class WhatsAppStore extends DurableObject<Env> {
 
       const timer = setInterval(() => {
         const now = Date.now();
-        if (now - started > opts.maxMs) return void finish('max_time');
+        const deadline = opts.pairing ? started + opts.maxMs : pullDeadline(started, lastProgress, opts.maxMs);
+        if (now > deadline) return void finish('max_time');
         const paired = this.auth.isPaired();
         if (opts.pairing && !paired && now - this.lastPoll > PAIR_ABANDON_MS) return void finish('abandoned');
         if (!paired) return; // waiting on a scan
