@@ -195,6 +195,15 @@ const ownerHandler = {
       if (!who) return json({ error: 'unauthorized' }, 401);
       const wa = await unlockedStub(env, who);
       if (path === '/pair/status') return json(await wa.pairStatus());
+      if (path === '/pair/sync' && request.method === 'POST') {
+        if (!(await wa.isPaired())) return json({ error: 'WhatsApp is not linked' }, 409);
+        try {
+          const { reason, added, failed } = await wa.pull();
+          return json({ reason, added, failed });
+        } catch {
+          return json({ error: 'Could not start synchronization. Check your connection and storage status.' }, 503);
+        }
+      }
       if (path === '/pair/start' && request.method === 'POST') {
         if (!(await wa.isPaired())) await wa.startPairing();
         return json({ ok: true });

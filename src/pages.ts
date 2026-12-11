@@ -208,6 +208,7 @@ function doneScreen(s) {
   if (!screen('done',
     '<h1>' + tickIcon + 'WhatsApp is linked</h1>' +
     '<p class="stat" id="summary"></p><p class="err" id="fullnote"></p><p class="muted" id="unnamed"></p>' +
+    '<div class="section"><button class="primary" id="sync" type="button">Sync now</button><p role="status" id="sync-result"></p></div>' +
     '<div class="section"><h2>Connect your agent</h2>' +
     '<p>In Claude Code, run this, then type <code>/mcp</code> and sign in:</p>' +
     '<div class="cmd"><code id="cmd"></code><button id="copy" type="button">Copy</button></div>' +
@@ -215,6 +216,18 @@ function doneScreen(s) {
     '<div class="quiet"><div class="row" id="relinkRow"><button class="text" id="relink" type="button">Unlink and scan again</button>' +
     '<button class="text" id="erase" type="button">Delete my data</button><a href="/signout">Sign out</a></div></div>')) { summarize(s); return; }
   summarize(s);
+  el('sync').onclick = function () {
+    var button = this, result = el('sync-result');
+    button.disabled = true;
+    result.textContent = 'Syncing with WhatsApp...';
+    post('/pair/sync').then(function (response) { return response.json(); }).then(function (r) {
+      if (r.error) { result.textContent = r.error; return; }
+      result.textContent = (r.failed ? 'Sync incomplete' : 'Sync completed') +
+        ' (' + r.reason + '). ' + fmt(r.added) + ' new messages saved.';
+    }).catch(function () {
+      result.textContent = 'Could not verify synchronization.';
+    }).finally(function () { button.disabled = false; });
+  };
   el('cmd').textContent = cmd; el('url').textContent = location.origin + '/mcp';
   el('copy').onclick = function () {
     var b = el('copy');
