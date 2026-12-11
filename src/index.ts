@@ -194,6 +194,7 @@ const ownerHandler = {
       const who = await readSession(env, bearer(request));
       if (!who) return json({ error: 'unauthorized' }, 401);
       const wa = await unlockedStub(env, who);
+      if (path === '/pair/coverage' && request.method === 'POST') return json(await wa.reportCoverage());
       if (path === '/pair/status') return json(await wa.pairStatus());
       if (path === '/pair/sync' && request.method === 'POST') {
         if (!(await wa.isPaired())) return json({ error: 'WhatsApp is not linked' }, 409);
