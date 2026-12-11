@@ -202,6 +202,7 @@ function wireErase() {
   };
 }
 
+var syncing = false, lastSyncResult = '';
 function doneScreen(s) {
   if (REQ) { screen('finishing', '<h1>' + tickIcon + 'Linked</h1><p>Finishing sign-in...</p>'); return finish(); }
   var cmd = 'claude mcp add --transport http whatsapp ' + location.origin + '/mcp';
@@ -216,17 +217,19 @@ function doneScreen(s) {
     '<div class="quiet"><div class="row" id="relinkRow"><button class="text" id="relink" type="button">Unlink and scan again</button>' +
     '<button class="text" id="erase" type="button">Delete my data</button><a href="/signout">Sign out</a></div></div>')) { summarize(s); return; }
   summarize(s);
+  el('sync-result').textContent = lastSyncResult;
+  el('sync').disabled = syncing;
   el('sync').onclick = function () {
     var button = this, result = el('sync-result');
-    button.disabled = true;
-    result.textContent = 'Syncing with WhatsApp...';
+    syncing = button.disabled = true;
+    result.textContent = lastSyncResult = 'Syncing with WhatsApp...';
     post('/pair/sync').then(function (response) { return response.json(); }).then(function (r) {
-      if (r.error) { result.textContent = r.error; return; }
-      result.textContent = (r.failed ? 'Sync incomplete' : 'Sync completed') +
+      if (r.error || typeof r.failed !== 'boolean') { result.textContent = lastSyncResult = r.error || 'Could not verify synchronization.'; return; }
+      result.textContent = lastSyncResult = (r.failed ? 'Sync incomplete' : 'Sync completed') +
         ' (' + r.reason + '). ' + fmt(r.added) + ' new messages saved.';
     }).catch(function () {
-      result.textContent = 'Could not verify synchronization.';
-    }).finally(function () { button.disabled = false; });
+      result.textContent = lastSyncResult = 'Could not verify synchronization.';
+    }).finally(function () { syncing = button.disabled = false; });
   };
   el('cmd').textContent = cmd; el('url').textContent = location.origin + '/mcp';
   el('copy').onclick = function () {
@@ -259,7 +262,7 @@ function finish() {
 function tick() {
   get('/pair/status').then(function (s) {
     if (s.rejected) rejectedScreen(s);
-    else if (s.paired && s.running) importScreen(s);
+    else if (s.paired && s.running && !syncing) importScreen(s);
     else if (s.paired) doneScreen(s);
     else {
       if (mode === 'qr') { qrScreen(); var q = el('qr'); if (q && s.qrSvg) q.innerHTML = s.qrSvg; }
