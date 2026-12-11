@@ -264,6 +264,19 @@ export class WhatsAppStore extends DurableObject<Env> {
     this.unlocked = null; // a later sign-up on this login makes fresh tables in createAccount
   }
 
+  reportCoverage() {
+    // Daily personal report closes at 06:10 Argentina (09:10 UTC).
+    const now = Date.now();
+    const day = 86400;
+    let until = Math.floor(now / 86400000) * day + 9 * 3600 + 10 * 60;
+    if (until * 1000 > now) until -= day;
+    const since = until - day;
+    const rows = this.ctx.storage.sql.exec<{messages: number; chats: number; first: number | null; last: number | null}>(
+      'SELECT COUNT(*) AS messages, COUNT(DISTINCT chat) AS chats, MIN(ts) AS first, MAX(ts) AS last FROM messages WHERE ts >= ? AND ts < ?', since, until
+    ).one();
+    return { since, until, ...rows, lastPull: this.lastPull(), failure: this.lastFailure(), running: Boolean(this.session) };
+  }
+
   linkInfo() {
     return { paired: this.auth.isPaired(), lastPull: this.lastPull(), failure: this.lastFailure(), unnamed: this.store.unnamedCount(), ...this.standing(), ...this.store.counts() };
   }
