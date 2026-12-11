@@ -473,9 +473,10 @@ export class WhatsAppStore extends DurableObject<Env> {
       let lastActivity = Date.now();
       let lastProgress = started;
       let backlogDelivered = false;
-      let requestedAt = 0;
-      let requestedAfter = 0;
-      let requestingBatch = false;
+      let drainSocket: WASocket | null = null;
+      let batchRequestedAt = 0;
+      let batchRequests = 0;
+      let batchPending = false;
       let restarts = 0;
       let opened = false;
       let triedLive = false;
@@ -533,6 +534,19 @@ export class WhatsAppStore extends DurableObject<Env> {
           getMessage: async () => undefined,
         });
         this.sock = sock;
+        drainSocket = null;
+        if (!opts.pairing) {
+          sock.ws.on('CB:ib,,offline_preview', () => {
+            if (done || sock !== this.sock || drainSocket === sock) return;
+            drainSocket = sock;
+            batchRequestedAt = Date.now();
+            batchRequests = 0;
+            backlogDelivered = false;
+          });
+          sock.ws.on('CB:ib,,offline', () => {
+            if (drainSocket === sock) drainSocket = null;
+          });
+        }
 
         sock.ev.process(async (ev) => {
           if (ev['messaging-history.set'] || ev['messages.upsert']) touch();
@@ -547,9 +561,6 @@ export class WhatsAppStore extends DurableObject<Env> {
                 this.qr = null;
                 this.phase = 'syncing';
                 opened = true;
-                requestedAt = Date.now();
-                requestedAfter = this.sessionAdded;
-                backlogDelivered = Boolean(u.receivedPendingNotifications);
                 this.note('open');
                 // group names only come from an explicit fetch
                 sock.groupFetchAllParticipating()
@@ -614,18 +625,18 @@ export class WhatsAppStore extends DurableObject<Env> {
         const paired = this.auth.isPaired();
         if (opts.pairing && !paired && now - this.lastPoll > PAIR_ABANDON_MS) return void finish('abandoned');
         if (!paired) return; // waiting on a scan
-        if (this.holds) return;
-        // Baileys asks for one offline batch on connect. After a productive
-        // batch goes quiet, request the next one on the same socket.
-        if (!opts.pairing && opened && !backlogDelivered && this.sock && !requestingBatch &&
-            this.sessionAdded > requestedAfter && now - Math.max(lastActivity, requestedAt) >= 8000) {
-          requestedAfter = this.sessionAdded;
-          requestedAt = now;
-          requestingBatch = true;
-          void this.sock.sendNode({ tag: 'ib', attrs: {}, content: [
+        // Offline receipts also occupy a batch. Keep asking after the server
+        // advertises a backlog, even if no message upserts have flushed yet.
+        if (drainSocket && drainSocket === this.sock && !batchPending &&
+            batchRequests < 60 && now - batchRequestedAt >= 3000) {
+          batchPending = true;
+          batchRequestedAt = now;
+          batchRequests++;
+          void drainSocket.sendNode({ tag: 'ib', attrs: {}, content: [
             { tag: 'offline_batch', attrs: { count: '100' } },
-          ] }).catch(() => this.note('offline batch request failed')).finally(() => { requestingBatch = false; });
+          ] }).catch(() => this.note('offline batch request failed')).finally(() => { batchPending = false; });
         }
+        if (this.holds) return;
         // a first link waits for WhatsApp's own "100%"; a plain pull just waits for quiet
         const historyDone = !opts.pairing || this.historyProgress === 100;
         if (backlogDelivered && historyDone && now - lastActivity > opts.idleMs) void finish('idle');
