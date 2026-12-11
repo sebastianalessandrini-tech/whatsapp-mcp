@@ -21,3 +21,13 @@ const patched =
   src.slice(tailEnd);
 writeFileSync(`${out}/index.js`, patched);
 console.log(`vendored bridge: ${(m[1].length * 0.75 / 1e6).toFixed(1)}MB wasm`);
+
+// Baileys 7 requests a single offline batch per connection. Ask for a larger
+// bounded batch so receipts and notifications do not crowd out queued messages.
+// The server's end-of-backlog signal is still required to mark a pull complete.
+const socketFile = 'node_modules/@whiskeysockets/baileys/lib/Socket/socket.js';
+const socketSource = readFileSync(socketFile, 'utf8');
+const batchCount = /(tag:\s*['"]offline_batch['"]\s*,\s*attrs:\s*\{\s*count:\s*)['"](100|1000)['"]/g;
+if ([...socketSource.matchAll(batchCount)].length !== 1)
+  throw new Error('Offline batch layout changed; review the Baileys adapter.');
+writeFileSync(socketFile, socketSource.replace(batchCount, (_, prefix) => prefix + "'1000'"));
