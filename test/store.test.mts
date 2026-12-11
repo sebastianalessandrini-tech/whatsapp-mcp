@@ -5,7 +5,7 @@ import { sqliteAuthState } from '../src/auth-state.ts';
 import { decryptMedia } from '../src/media.ts';
 import { WriteTally, countingSql, keyType } from '../src/write-tally.ts';
 import { limitsOf, verdict } from '../src/limits.ts';
-import { pullFailed } from '../src/pull-outcome.ts';
+import { pullDeadline, pullFailed } from '../src/pull-outcome.ts';
 import { decide } from '../src/canary-state.ts';
 import { createAccount, KDF_ITERATIONS, KEY_STRETCH, newToken, PBKDF2_PASS, openAccount, rewrap, tokenId, unwrapForToken, Vault, wrapForToken } from '../src/vault.ts';
 
@@ -37,6 +37,9 @@ check('a refused connection is a failed pull', pullFailed('closed_405', false) &
 check('never connecting is a failed pull', pullFailed('max_time', false));
 check('a timed out pull is a failed pull', pullFailed('max_time', true));
 check('a completed pull is successful', !pullFailed('idle', true));
+check('pull without progress retains its deadline', pullDeadline(1000, 1000, 60_000) === 61_000);
+check('new messages extend a busy pull', pullDeadline(1000, 59_000, 60_000) === 119_000);
+check('continuous progress respects the absolute cap', pullDeadline(1000, 295_000, 60_000) === 301_000);
 const H = 3_600_000;
 check('first run, healthy: no email', decide(null, 'ok', H).alert === null);
 const down = decide(null, 'down', H);
