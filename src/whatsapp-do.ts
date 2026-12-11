@@ -473,6 +473,9 @@ export class WhatsAppStore extends DurableObject<Env> {
       let lastActivity = Date.now();
       let lastProgress = started;
       let backlogDelivered = false;
+      let requestedAt = 0;
+      let requestedAfter = 0;
+      let requestingBatch = false;
       let restarts = 0;
       let opened = false;
       let triedLive = false;
@@ -544,6 +547,9 @@ export class WhatsAppStore extends DurableObject<Env> {
                 this.qr = null;
                 this.phase = 'syncing';
                 opened = true;
+                requestedAt = Date.now();
+                requestedAfter = this.sessionAdded;
+                backlogDelivered = Boolean(u.receivedPendingNotifications);
                 this.note('open');
                 // group names only come from an explicit fetch
                 sock.groupFetchAllParticipating()
@@ -609,6 +615,17 @@ export class WhatsAppStore extends DurableObject<Env> {
         if (opts.pairing && !paired && now - this.lastPoll > PAIR_ABANDON_MS) return void finish('abandoned');
         if (!paired) return; // waiting on a scan
         if (this.holds) return;
+        // Baileys asks for one offline batch on connect. After a productive
+        // batch goes quiet, request the next one on the same socket.
+        if (!opts.pairing && opened && !backlogDelivered && this.sock && !requestingBatch &&
+            this.sessionAdded > requestedAfter && now - Math.max(lastActivity, requestedAt) >= 8000) {
+          requestedAfter = this.sessionAdded;
+          requestedAt = now;
+          requestingBatch = true;
+          void this.sock.sendNode({ tag: 'ib', attrs: {}, content: [
+            { tag: 'offline_batch', attrs: { count: '100' } },
+          ] }).catch(() => this.note('offline batch request failed')).finally(() => { requestingBatch = false; });
+        }
         // a first link waits for WhatsApp's own "100%"; a plain pull just waits for quiet
         const historyDone = !opts.pairing || this.historyProgress === 100;
         if (backlogDelivered && historyDone && now - lastActivity > opts.idleMs) void finish('idle');
