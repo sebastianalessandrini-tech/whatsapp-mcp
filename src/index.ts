@@ -194,6 +194,23 @@ const ownerHandler = {
       const who = await readSession(env, bearer(request));
       if (!who) return json({ error: 'unauthorized' }, 401);
       const wa = await unlockedStub(env, who);
+      if (path === '/pair/report-window' && request.method === 'POST') {
+        const coverage = await wa.reportCoverage();
+        if (coverage.failure || coverage.running || coverage.lastPull < coverage.until * 1000)
+          return json({ error: 'Complete synchronization first.' }, 409);
+        const chats = await wa.listChats(undefined, (await wa.counts()).chats);
+        const groups = [];
+        let total = 0;
+        for (const chat of chats) {
+          if (chat.last_ts < coverage.since) break;
+          const rows = await wa.getMessages({ chat: chat.jid, after: coverage.since - 1, before: coverage.until, limit: coverage.messages + 1 });
+          if (!rows.length) continue;
+          total += rows.length;
+          groups.push({ chat: chat.name, rows: rows.map(m => ({ ts: m.ts, sender: m.sender, body: m.body })) });
+        }
+        if (total !== coverage.messages) return json({ error: 'Row count changed; check coverage again.' }, 409);
+        return Response.json({ coverage, groups }, { headers: { 'Cache-Control': 'no-store' } });
+      }
       if (path === '/pair/coverage' && request.method === 'POST') return json(await wa.reportCoverage());
       if (path === '/pair/status') return json(await wa.pairStatus());
       if (path === '/pair/sync' && request.method === 'POST') {
