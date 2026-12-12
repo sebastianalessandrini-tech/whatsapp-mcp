@@ -209,7 +209,7 @@ function doneScreen(s) {
   if (!screen('done',
     '<h1>' + tickIcon + 'WhatsApp is linked</h1>' +
     '<p class="stat" id="summary"></p><p class="err" id="fullnote"></p><p class="muted" id="unnamed"></p>' +
-    '<div class="section"><button class="primary" id="sync" type="button">Sync now</button><p role="status" id="sync-result"></p><button type="button" id="coverage">Check report window</button><pre id="coverage-result"></pre></div>' +
+    '<div class="section"><button class="primary" id="sync" type="button">Sync now</button><p role="status" id="sync-result"></p><button type="button" id="coverage">Check report window</button><pre id="coverage-result"></pre><button type="button" id="read-window">Read verified report window</button><pre id="window-data"></pre></div>' +
     '<div class="section"><h2>Connect your agent</h2>' +
     '<p>In Claude Code, run this, then type <code>/mcp</code> and sign in:</p>' +
     '<div class="cmd"><code id="cmd"></code><button id="copy" type="button">Copy</button></div>' +
@@ -219,6 +219,12 @@ function doneScreen(s) {
   summarize(s);
   el('sync-result').textContent = lastSyncResult;
   el('sync').disabled = syncing;
+  el('read-window').onclick = function () {
+    var out = el('window-data');
+    post('/pair/report-window').then(function (r) { return r.json(); }).then(function (data) {
+      out.textContent = data.error || JSON.stringify(data);
+    }).catch(function () { out.textContent = 'Could not read verified window.'; });
+  };
   el('coverage').onclick = function () {
     var result = el('coverage-result');
     post('/pair/coverage').then(function(r) { if (!r.ok) throw new Error(); return r.json(); })
